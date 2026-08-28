@@ -299,8 +299,31 @@ function setPreviewStatus(kind, text) {
  */
 function isLongTextColumn(name) {
   const n = String(name).toLowerCase();
-  return n.includes("note") || n.includes("description");
+  return (
+    n.includes("note") ||
+    n.includes("description") ||
+    n.includes("requirement") ||
+    n.includes("responsibilit") ||
+    n.includes("qualification")
+  );
 }
+
+/**
+ * Columns written by the resume match flow. Hardcoded because the extension has no
+ * bundler; keep in sync with MATCH_COLUMN_IDS in backend/functions/resumeMatch/matchCore.js.
+ */
+const MATCH_COLUMN_IDS = [
+  "applicache:match-score",
+  "applicache:match-strengths",
+  "applicache:match-weaknesses",
+];
+
+/**
+ * Column ids hidden from the preview. They still have to be submitted, because
+ * normalizeCellsForBoard requires every board column id to be present.
+ * @type {string[]}
+ */
+let hiddenPreviewColumnIds = [];
 
 /**
  * @param {Record<string, string>} cells
@@ -324,10 +347,15 @@ function renderEditablePreview(cells, columns, meta) {
 
   const fields = document.createElement("div");
   fields.className = "preview-fields";
+  hiddenPreviewColumnIds = [];
 
   for (const col of columns) {
     if (!col || typeof col.id !== "string") continue;
     const id = col.id;
+    if (MATCH_COLUMN_IDS.includes(id)) {
+      hiddenPreviewColumnIds.push(id);
+      continue;
+    }
     const name =
       typeof col.name === "string" && col.name.trim()
         ? col.name
@@ -395,6 +423,9 @@ function collectCellsFromPreview() {
     if (!id) return;
     cells[id] = el.value != null ? String(el.value) : "";
   });
+  for (const id of hiddenPreviewColumnIds) {
+    if (cells[id] === undefined) cells[id] = "";
+  }
   return cells;
 }
 

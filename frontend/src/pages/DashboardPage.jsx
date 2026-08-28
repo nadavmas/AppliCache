@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { getCurrentUser } from "aws-amplify/auth";
 import { signOut } from "../auth/cognitoStub";
 import { syncAuthTokensToExtensionIfNeeded } from "../auth/extensionAuthSync";
 import {
   addBoardEntry,
+  checkResumeMatch,
   createBoard,
   deleteBoard,
   deleteBoardEntry,
@@ -25,6 +26,7 @@ import {
 } from "../api/resumesApi";
 import DashboardSidebar from "../components/DashboardSidebar";
 import BoardTableView from "../components/BoardTableView";
+import ResumeMatchModal from "../components/ResumeMatchModal";
 import {
   addColumnToBoard,
   addRowToBoard,
@@ -32,8 +34,37 @@ import {
   createEmptyBoard,
   ENTRY_SAVE_REQUIRES_FILLED_FIELD_MESSAGE,
   entryCellsHaveAtLeastOneFilledValue,
+  mergeMatchResponseIntoBoard,
   updateCell,
 } from "../dashboard/boardUtils";
+
+/** Stable server codes → user-facing copy for the resume match flow. */
+const MATCH_ERROR_MESSAGES = {
+  UNAUTHORIZED: "Session expired. Please sign in again.",
+  BOARD_NOT_FOUND: "This job is no longer on the board.",
+  ROW_NOT_FOUND: "This job is no longer on the board.",
+  RESUME_NOT_FOUND: "That resume is no longer available.",
+  RESUME_NOT_READY:
+    "That resume is still being processed. Try again shortly.",
+  RESUME_TEXT_MISSING:
+    "We could not read that resume's text. Re-upload it and try again.",
+  INSUFFICIENT_JOB_INFO:
+    "This job does not have enough detail to score reliably. Add a Job Description or Requirements column, fill it with the posting text, then try again.",
+  BOARD_CONFLICT: "The board changed while we were analyzing. Try again.",
+  ANALYSIS_FAILED: "We could not analyze this match. Try again.",
+  ANALYSIS_UNAVAILABLE:
+    "The analysis service is busy. Try again in a moment.",
+  TOO_MANY_COLUMNS:
+    "This board has no room for the match columns. Remove a column and try again.",
+};
+
+const DEFAULT_MATCH_ERROR = "Something went wrong. Please try again.";
+
+/** Codes that mean the row itself is gone: close the modal and report on the board. */
+const MATCH_CODES_CLOSING_MODAL = new Set([
+  "BOARD_NOT_FOUND",
+  "ROW_NOT_FOUND",
+]);
 
 export default function DashboardPage() {
   const navigate = useNavigate();
@@ -73,6 +104,12 @@ export default function DashboardPage() {
 
   const [deletingBoardId, setDeletingBoardId] = useState(null);
   const [deleteBoardError, setDeleteBoardError] = useState("");
+
+  const [matchModalRowId, setMatchModalRowId] = useState(null);
+  const [matchSubmitting, setMatchSubmitting] = useState(false);
+  const [matchError, setMatchError] = useState("");
+  const [matchSelectedResumeId, setMatchSelectedResumeId] = useState("");
+  const matchTriggerRef = useRef(null);
 
   const [resumes, setResumes] = useState([]);
   const [resumesLoading, setResumesLoading] = useState(false);
@@ -205,6 +242,9 @@ export default function DashboardPage() {
     setBoardEditDraft(null);
     setSaveBoardEditError("");
     setDeleteBoardError("");
+    setMatchModalRowId(null);
+    setMatchError("");
+    setMatchSelectedResumeId("");
   }, [activeBoardId]);
 
   const boardInteractionsLocked = deletingBoardId != null;
@@ -763,6 +803,78 @@ export default function DashboardPage() {
       });
   };
 
+  const handleOpenMatchModal = (rowId, triggerEl) => {
+    if (boardInteractionsLocked || isEditingBoard) return;
+    if (savingEntryRowId || deletingRowId || matchSubmitting) return;
+    const board = boards.find((b) => b.id === activeBoardId);
+    const row = board?.rows.find((r) => r.id === rowId);
+    if (!board?.persisted || !row || row.pendingSave) return;
+
+    matchTriggerRef.current = triggerEl ?? null;
+    const previousResumeId =
+      typeof row.matchMeta?.resumeId === "string" ? row.matchMeta.resumeId : "";
+    const stillAvailable = resumes.some(
+      (r) => r.id === previousResumeId && r.processingStatus === "READY",
+    );
+    setMatchSelectedResumeId(stillAvailable ? previousResumeId : "");
+    setMatchError("");
+    setMatchModalRowId(rowId);
+  };
+
+  const handleCloseMatchModal = () => {
+    if (matchSubmitting) return;
+    setMatchModalRowId(null);
+    setMatchError("");
+    const trigger = matchTriggerRef.current;
+    matchTriggerRef.current = null;
+    if (trigger && document.contains(trigger)) trigger.focus();
+  };
+
+  const handleRunMatch = () => {
+    if (matchSubmitting) return;
+    if (!matchModalRowId || !matchSelectedResumeId) return;
+    if (!isBoardsApiConfigured()) return;
+    const board = boards.find((b) => b.id === activeBoardId);
+    if (!board?.persisted) return;
+
+    const rowId = matchModalRowId;
+    const resumeId = matchSelectedResumeId;
+    setMatchError("");
+    setMatchSubmitting(true);
+
+    checkResumeMatch(board.id, rowId, resumeId)
+      .then((data) => {
+        setBoards((prev) =>
+          prev.map((b) =>
+            b.id === board.id ? mergeMatchResponseIntoBoard(b, data) : b,
+          ),
+        );
+        setMatchModalRowId(null);
+        setMatchError("");
+        const trigger = matchTriggerRef.current;
+        matchTriggerRef.current = null;
+        if (trigger && document.contains(trigger)) trigger.focus();
+      })
+      .catch((err) => {
+        const code = err?.code ?? "";
+        const message = MATCH_ERROR_MESSAGES[code] ?? DEFAULT_MATCH_ERROR;
+        if (code === "RESUME_NOT_FOUND") {
+          setResumes((prev) => prev.filter((r) => r.id !== resumeId));
+          setMatchSelectedResumeId("");
+        }
+        if (MATCH_CODES_CLOSING_MODAL.has(code)) {
+          setMatchModalRowId(null);
+          setMatchError("");
+          setSaveEntryError(message);
+          return;
+        }
+        setMatchError(message);
+      })
+      .finally(() => {
+        setMatchSubmitting(false);
+      });
+  };
+
   const handleDeleteBoard = () => {
     if (boardInteractionsLocked) return;
     if (!isBoardsApiConfigured()) return;
@@ -896,6 +1008,8 @@ export default function DashboardPage() {
                 onUpdateRow={handleUpdateRow}
                 deletingRowId={deletingRowId}
                 onDeleteRow={handleDeleteRow}
+                matchingRowId={matchSubmitting ? matchModalRowId : null}
+                onCheckMatch={handleOpenMatchModal}
                 focusAfterDelete={focusAfterDelete}
                 onFocusAfterDeleteComplete={handleFocusAfterDeleteComplete}
                 deletingBoardId={deletingBoardId}
@@ -934,6 +1048,21 @@ export default function DashboardPage() {
           ) : null}
         </div>
       </main>
+      {matchModalRowId ? (
+        <ResumeMatchModal
+          resumes={resumes}
+          selectedResumeId={matchSelectedResumeId}
+          onSelectResume={setMatchSelectedResumeId}
+          submitting={matchSubmitting}
+          error={matchError}
+          lastMatch={
+            activeBoard?.rows.find((r) => r.id === matchModalRowId)
+              ?.matchMeta ?? null
+          }
+          onClose={handleCloseMatchModal}
+          onSubmit={handleRunMatch}
+        />
+      ) : null}
     </div>
   );
 }

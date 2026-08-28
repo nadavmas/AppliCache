@@ -314,6 +314,53 @@ Resources:
             Auth:
               Authorizer: NONE
 
+  ResumeMatchFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-ResumeMatch"
+      Description: Score a saved job row against a processed resume and write the result into reserved board columns
+      Runtime: nodejs20.x
+      Handler: index.handler
+      CodeUri: functions/resumeMatch/
+      MemorySize: 512
+      # API Gateway REST integration ceiling. Do not raise this; resumeMatch
+      # budgets OpenAI below 29s (PROCESSING_BUDGET_MS) so the write can finish.
+      Timeout: 29
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref AppliCacheData
+          PROCESSED_BUCKET_NAME: !Ref ProcessedResumesBucket
+          OPENAI_API_KEY: !Ref OpenAIApiKey
+          OPENAI_MATCH_MODEL: gpt-4o-mini
+          CORS_ALLOWED_ORIGINS: !Join [",", !Ref AllowedCorsOrigins]
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt AppliCacheData.Arn
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub "${ProcessedResumesBucket.Arn}/*"
+      Events:
+        ResumeMatch:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ApplicacheRestApi
+            Path: /boards/{boardId}/entries/{rowId}/resume-match
+            Method: POST
+        ResumeMatchOptions:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ApplicacheRestApi
+            Path: /boards/{boardId}/entries/{rowId}/resume-match
+            Method: OPTIONS
+            Auth:
+              Authorizer: NONE
+
   GenerateResumeUploadUrlFunction:
     Type: AWS::Serverless::Function
     Properties:

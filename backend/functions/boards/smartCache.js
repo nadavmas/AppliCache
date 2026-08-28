@@ -5,6 +5,28 @@ const OpenAI = require("openai")
 const { jobUrlAlreadyCached, secondaryUrlForDedup } = require("./boardDedup")
 
 const RAW_TEXT_MAX_CHARS = 12000
+/** Guards the 400 KB DynamoDB item limit: rows are embedded on the board item. */
+const MAX_CELL_CHARS = 4000
+
+/**
+ * Columns that are expected to hold a full paragraph (job description, notes,
+ * requirements). Mirrors `isLongTextColumn` in extension/popup.js, which
+ * renders a textarea for them. Name matching is substring-based on English
+ * tokens already used in the product; Smart Cache does not add missing
+ * columns to existing boards.
+ * @param {string} name
+ * @returns {boolean}
+ */
+function isLongTextColumn(name) {
+  const n = String(name ?? "").toLowerCase()
+  return (
+    n.includes("note") ||
+    n.includes("description") ||
+    n.includes("requirement") ||
+    n.includes("responsibilit") ||
+    n.includes("qualification")
+  )
+}
 
 /**
  * @param {unknown} v
@@ -36,20 +58,31 @@ function buildLowerKeyLookup(parsed) {
 
 /**
  * @param {string[]} columnNames
+ * @param {string[]} longTextColumnNames
  * @returns {string}
  */
-function buildSystemPrompt(columnNames) {
+function buildSystemPrompt(columnNames, longTextColumnNames) {
   const namesJoined = columnNames.join(", ")
-  return [
+  const parts = [
     "You are a job application parser. Extract information from the provided text for these specific fields:",
     namesJoined + ".",
     "Return ONLY a JSON object where the keys are the exact field names provided.",
     'If a field is not found in the text, return an empty string for that key.',
     "For fields whose names refer to application status, if you cannot find a status, return \"Applied\".",
     "Match the language of each extracted value to the original source text — do not translate or localize company names, titles, or other text.",
-    "All values must be concise plain strings (no markdown, no nested JSON).",
-    "Keep extracted values concise.",
-  ].join(" ")
+    "All values must be plain strings (no markdown, no nested JSON).",
+  ]
+  if (longTextColumnNames.length > 0) {
+    parts.push(
+      "These fields are long-text fields:",
+      longTextColumnNames.join(", ") + ".",
+      "For them, copy the responsibilities, requirements and qualifications from the source text verbatim, keeping the original wording and line breaks; do not summarize.",
+      "Keep every other value concise.",
+    )
+  } else {
+    parts.push("Keep extracted values concise.")
+  }
+  return parts.join(" ")
 }
 
 /**
@@ -72,7 +105,7 @@ function mapAiLookupToCells(columns, lookup, pageUrl) {
     if (cn.includes("status") && !val.trim()) {
       val = "Applied"
     }
-    cells[col.id] = val
+    cells[col.id] = val.slice(0, MAX_CELL_CHARS)
   }
   return cells
 }
@@ -141,6 +174,7 @@ async function handleSmartCache(ctx) {
   }
 
   const columnNames = columns.map((c) => c.name).filter(Boolean)
+  const longTextColumnNames = columnNames.filter(isLongTextColumn)
   const openai = new OpenAI({ apiKey: String(apiKey).trim() })
   const textSlice = rawText.slice(0, RAW_TEXT_MAX_CHARS)
 
@@ -153,7 +187,7 @@ async function handleSmartCache(ctx) {
       messages: [
         {
           role: "system",
-          content: buildSystemPrompt(columnNames),
+          content: buildSystemPrompt(columnNames, longTextColumnNames),
         },
         { role: "user", content: textSlice },
       ],
@@ -266,4 +300,4 @@ async function handleSmartCache(ctx) {
   })
 }
 
-module.exports = { handleSmartCache }
+module.exports = { handleSmartCache, isLongTextColumn, mapAiLookupToCells }

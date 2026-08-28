@@ -13,7 +13,12 @@ const { jobUrlAlreadyCached, secondaryUrlForDedup } = require("./boardDedup")
 
 const client = new DynamoDBClient({})
 
-const DEFAULT_COLUMN_NAMES = ["Company", "Job Title", "Status"]
+const DEFAULT_COLUMN_NAMES = [
+  "Company",
+  "Job Title",
+  "Job Description",
+  "Status",
+]
 
 const CORS_ALLOW_HEADERS =
   "Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token"
@@ -153,7 +158,11 @@ const mapRowForApi = (r) => {
     r.cells && typeof r.cells === "object" && !Array.isArray(r.cells)
       ? r.cells
       : {}
-  return { id, cells }
+  const dto = { id, cells }
+  if (r.matchMeta && typeof r.matchMeta === "object") {
+    dto.matchMeta = r.matchMeta
+  }
+  return dto
 }
 
 const buildBoardDto = (row) => {
@@ -641,7 +650,9 @@ exports.handler = async (event) => {
     const createdAt =
       typeof oldRow.createdAt === "string" ? oldRow.createdAt : now
 
+    // Spread the old row first so fields this route does not own (matchMeta) survive an edit.
     const updatedEntry = {
+      ...oldRow,
       rowId: stableKey,
       cells: normalized.cells,
       createdAt,

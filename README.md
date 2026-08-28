@@ -36,8 +36,9 @@ Job seekers often default to spreadsheets. They work, but they are fragile: no s
 |------|---------|
 | **Web app** | Vite + React 19 + Router: landing, auth pages, dashboard calling REST APIs. |
 | **Auth & data** | Cognito (Amplify v6); post-confirmation Lambda → DynamoDB profile. Boards with columns/rows (single-table PK/SK), Node 20 Lambdas. |
-| **API** | API Gateway REST + Cognito JWT authorizer; board/entry CRUD. |
+| **API** | API Gateway REST + Cognito JWT authorizer; board/entry CRUD, plus `POST /boards/{boardId}/entries/{rowId}/resume-match`. |
 | **AI & extension** | Smart Cache: OpenAI maps page text to your columns. MV3 extension (LinkedIn) + token sync from the web app; `npm run sync-extension-env` aligns API URL. |
+| **Resume match** | Check Match scores a saved job row against a processed resume (OpenAI Structured Outputs) and writes the result into three reserved board columns: **Match Grade**, **Strength Points**, and **Weakness Points**. |
 
 ---
 
@@ -97,6 +98,8 @@ frontend/          # Web app (npm package: build, dev, preview)
 backend/           # SAM template + Lambda functions
   functions/
     boards/        # Board CRUD, entries, smart-cache
+    resumeMatch/   # POST /boards/{boardId}/entries/{rowId}/resume-match
+    resumes/       # Upload URL, metadata, parser, list, delete
     postConfirmation/
 extension/         # Chrome extension (popup, content, background)
 scripts/           # e.g. sync-extension-env — align extension API URL with Vite env

@@ -1,5 +1,5 @@
 /** @typedef {{ id: string, name: string }} Column */
-/** @typedef {{ id: string, cells: Record<string, string>, pendingSave?: boolean }} Row */
+/** @typedef {{ id: string, cells: Record<string, string>, pendingSave?: boolean, matchMeta?: object }} Row */
 /** @typedef {{
  *   id: string,
  *   name: string,
@@ -12,7 +12,73 @@
 
 const newId = () => crypto.randomUUID()
 
-const DEFAULT_COLUMN_NAMES = ["Company", "Job Title", "Status"]
+/**
+ * Reserved column ids written by POST /boards/{boardId}/entries/{rowId}/resume-match.
+ * Mirrors MATCH_COLUMN_IDS in backend/functions/resumeMatch/matchCore.js.
+ */
+export const MATCH_COLUMN_IDS = {
+  score: "applicache:match-score",
+  strengths: "applicache:match-strengths",
+  weaknesses: "applicache:match-weaknesses",
+}
+
+const MATCH_COLUMN_ID_SET = new Set(Object.values(MATCH_COLUMN_IDS))
+
+/** Canonical labels plus legacy/misspelled names the backend may adopt. */
+const MATCH_COLUMN_LABEL_SET = new Set([
+  "Match Grade",
+  "Strength Points",
+  "Weakness Points",
+  "ציון התאמה",
+  "נקודות חוזק",
+  "נקודות חולשה",
+  "Streangth Points",
+])
+
+const MATCH_SCORE_LABEL_SET = new Set(["Match Grade", "ציון התאמה"])
+
+/**
+ * @param {string} columnId
+ * @returns {boolean}
+ */
+export const isMatchColumnId = (columnId) => MATCH_COLUMN_ID_SET.has(columnId)
+
+/**
+ * Reserved ids are the primary identity. Adopted user columns (canonical or
+ * legacy labels) are also treated as match columns so they stay read-only.
+ * @param {{ id?: string, name?: string } | null | undefined} column
+ * @returns {boolean}
+ */
+export const isMatchColumn = (column) => {
+  if (!column || typeof column !== "object") return false
+  if (isMatchColumnId(column.id)) return true
+  return MATCH_COLUMN_LABEL_SET.has(String(column.name ?? "").trim())
+}
+
+/**
+ * @param {string} columnId
+ * @returns {boolean}
+ */
+export const isMatchScoreColumnId = (columnId) =>
+  columnId === MATCH_COLUMN_IDS.score
+
+/**
+ * @param {{ id?: string, name?: string } | null | undefined} column
+ * @returns {boolean}
+ */
+export const isMatchScoreColumn = (column) => {
+  if (!column || typeof column !== "object") return false
+  if (isMatchScoreColumnId(column.id)) return true
+  return MATCH_SCORE_LABEL_SET.has(String(column.name ?? "").trim())
+}
+
+/** Mirrors DEFAULT_COLUMN_NAMES in backend/functions/boards/index.js */
+const DEFAULT_COLUMN_NAMES = [
+  "Company",
+  "Job Title",
+  "Job Description",
+  "Status",
+]
 
 /**
  * @param {string} name
@@ -95,7 +161,11 @@ const normalizeRows = (raw, columns) => {
     for (const c of columns) {
       if (cells[c.id] === undefined) cells[c.id] = ""
     }
-    return { id, cells, pendingSave: false }
+    const row = { id, cells, pendingSave: false }
+    if (r.matchMeta && typeof r.matchMeta === "object") {
+      row.matchMeta = r.matchMeta
+    }
+    return row
   })
 }
 
@@ -177,6 +247,41 @@ export const updateCell = (board, rowId, columnId, value) => ({
         },
   ),
 })
+
+/**
+ * Apply a resume-match response to the board it came from: adopt the server's column
+ * list, backfill blanks for any column the server appended, and replace the analyzed
+ * row. Never mutates the input board.
+ * @param {Board} board
+ * @param {{
+ *   columns: Array<{ id?: string, name?: string }>,
+ *   row: { id: string, cells: Record<string, string>, matchMeta?: object },
+ * }} response
+ * @returns {Board}
+ */
+export const mergeMatchResponseIntoBoard = (board, response) => {
+  if (!board || !response?.row?.id) return board
+
+  const columns = normalizeColumns(response.columns)
+  const rows = board.rows.map((row) => {
+    const cells = { ...row.cells }
+    for (const col of columns) {
+      if (cells[col.id] === undefined) cells[col.id] = ""
+    }
+    if (row.id !== response.row.id) return { ...row, cells }
+    const next = {
+      ...row,
+      cells: { ...response.row.cells },
+      pendingSave: false,
+    }
+    if (response.row.matchMeta && typeof response.row.matchMeta === "object") {
+      next.matchMeta = response.row.matchMeta
+    }
+    return next
+  })
+
+  return { ...board, columns, rows }
+}
 
 /** Shown when Save is blocked because every cell is blank (add or edit entry). */
 export const ENTRY_SAVE_REQUIRES_FILLED_FIELD_MESSAGE =

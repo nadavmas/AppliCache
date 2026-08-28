@@ -1,0 +1,13 @@
+{
+  "plugins": {
+    "aws-serverless": {
+      "enabled": true
+    },
+    "databases-on-aws": {
+      "enabled": true
+    },
+    "deploy-on-aws": {
+      "enabled": true
+    }
+  }
+}

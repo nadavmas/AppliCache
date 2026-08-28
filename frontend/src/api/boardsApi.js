@@ -328,6 +328,85 @@ export const updateBoardEntry = async (boardId, rowId, entryData) => {
 }
 
 /**
+ * Error thrown by checkResumeMatch: carries the stable server `code` so the caller
+ * can map it to a user-facing message.
+ */
+class ResumeMatchError extends Error {
+  constructor(message, code) {
+    super(message)
+    this.name = "ResumeMatchError"
+    this.code = code
+  }
+}
+
+const parseErrorPayload = async (res) => {
+  try {
+    const data = await res.json()
+    const message =
+      data && typeof data.message === "string" ? data.message : ""
+    const code = data && typeof data.code === "string" ? data.code : ""
+    if (message) return { message, code }
+  } catch {
+    // ignore
+  }
+  return { message: `Request failed (${res.status})`, code: "" }
+}
+
+/**
+ * Score a saved row against a processed resume; the server writes the result into
+ * three reserved board columns and returns the full post-write columns and row.
+ * @param {string} boardId
+ * @param {string} rowId
+ * @param {string} resumeId
+ * @returns {Promise<{
+ *   boardId: string,
+ *   updatedAt: string,
+ *   columns: Array<{ id: string, name: string }>,
+ *   row: { id: string, cells: Record<string, string>, createdAt?: string, updatedAt?: string, matchMeta?: object },
+ *   match: {
+ *     matchScore: number,
+ *     strengths: string[],
+ *     missingRequirements: string[],
+ *     resumeId: string,
+ *     fileName: string,
+ *     analyzedAt: string,
+ *   },
+ *   matchColumnIds: { score: string, strengths: string, weaknesses: string },
+ * }>}
+ */
+export const checkResumeMatch = async (boardId, rowId, resumeId) => {
+  const base = getBaseUrl()
+  if (!base) {
+    throw new ResumeMatchError("VITE_API_URL is not set", "SERVER_ERROR")
+  }
+  const idToken = await getIdToken()
+  if (!idToken) {
+    throw new ResumeMatchError("Not signed in", "UNAUTHORIZED")
+  }
+  const b = encodeURIComponent(boardId)
+  const r = encodeURIComponent(rowId)
+  const res = await fetch(`${base}/boards/${b}/entries/${r}/resume-match`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ resumeId }),
+  })
+  if (res.status === 401) {
+    throw new ResumeMatchError(
+      "Session expired. Please sign in again.",
+      "UNAUTHORIZED",
+    )
+  }
+  if (!res.ok) {
+    const { message, code } = await parseErrorPayload(res)
+    throw new ResumeMatchError(message, code)
+  }
+  return res.json()
+}
+
+/**
  * Remove a row from a board (DELETE).
  * @param {string} boardId
  * @param {string} rowId

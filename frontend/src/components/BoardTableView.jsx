@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react"
 import {
   ENTRY_SAVE_REQUIRES_FILLED_FIELD_MESSAGE,
   entryCellsHaveAtLeastOneFilledValue,
+  isMatchColumn,
+  isMatchScoreColumn,
 } from "../dashboard/boardUtils"
 
 /** Square-pen style edit icon (stroke matches button via currentColor) */
@@ -40,6 +42,25 @@ const BoardDeleteIcon = () => (
     <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
     <path d="M10 11v6" />
     <path d="M14 11v6" />
+  </svg>
+)
+
+/** Target / bullseye icon for the per-row resume match action */
+const BoardMatchIcon = () => (
+  <svg
+    className="board-table__match-icon"
+    xmlns="http://www.w3.org/2000/svg"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <circle cx="12" cy="12" r="9" />
+    <circle cx="12" cy="12" r="5" />
+    <circle cx="12" cy="12" r="1" />
   </svg>
 )
 
@@ -103,6 +124,8 @@ const BoardColumnRemoveIcon = () => (
  * @param {(rowId: string) => void} [props.onUpdateRow]
  * @param {string | null} [props.deletingRowId]
  * @param {(rowId: string) => void} [props.onDeleteRow]
+ * @param {string | null} [props.matchingRowId]
+ * @param {(rowId: string) => void} [props.onCheckMatch]
  * @param {{ deletedIndex: number } | null} [props.focusAfterDelete]
  * @param {() => void} [props.onFocusAfterDeleteComplete]
  * @param {string | null} [props.deletingBoardId]
@@ -137,6 +160,8 @@ export default function BoardTableView({
   onUpdateRow,
   deletingRowId,
   onDeleteRow,
+  matchingRowId = null,
+  onCheckMatch,
   focusAfterDelete,
   onFocusAfterDeleteComplete,
   deletingBoardId = null,
@@ -290,6 +315,18 @@ export default function BoardTableView({
     onDeleteRow(rowId)
   }
 
+  const handleCheckMatchClick = (rowId) => (e) => {
+    if (
+      savingRowId != null ||
+      deletingRowId != null ||
+      matchingRowId != null ||
+      !onCheckMatch
+    ) {
+      return
+    }
+    onCheckMatch(rowId, e.currentTarget)
+  }
+
   const handleBoardMenuToggle = () => {
     if (boardLocked) return
     setBoardMenuOpen((o) => !o)
@@ -353,7 +390,12 @@ export default function BoardTableView({
           <thead>
             <tr>
               {board.columns.map((col) => (
-                <th key={col.id} className="board-table__th" scope="col">
+                <th
+                  key={col.id}
+                  className="board-table__th"
+                  scope="col"
+                  dir={isMatchColumn(col) ? "auto" : undefined}
+                >
                   {isEditingBoard ? (
                     <div className="board-table__header-edit-cell">
                       <input
@@ -499,34 +541,52 @@ export default function BoardTableView({
                       className={trClass}
                       data-board-row-index={rowIndex}
                     >
-                      {board.columns.map((col) => (
-                        <td key={col.id} className="board-table__td">
-                          {showInputs ? (
-                            <input
-                              type="text"
-                              className="board-table__cell-input auth-input"
-                              value={row.cells[col.id] ?? ""}
-                              onChange={(e) =>
-                                onCellChange(row.id, col.id, e.target.value)
-                              }
-                              onKeyDown={
-                                isDraft
-                                  ? handleDraftCellKeyDown(row.id)
-                                  : handleEditCellKeyDown(row.id)
-                              }
-                              disabled={rowSaving || rowActionsLocked}
-                              aria-label={`${col.name}, row ${rowIndex + 1}`}
-                            />
-                          ) : (
-                            <span
-                              className="board-table__cell-text"
-                              aria-label={`${col.name}, row ${rowIndex + 1}`}
-                            >
-                              {row.cells[col.id] ?? ""}
-                            </span>
-                          )}
-                        </td>
-                      ))}
+                      {board.columns.map((col) => {
+                        const matchColumn = isMatchColumn(col)
+                        /** An <input type="text"> strips \n, which would flatten the bullet lists. */
+                        const showInput = showInputs && !matchColumn
+                        const cellTextClass = [
+                          "board-table__cell-text",
+                          matchColumn && !isMatchScoreColumn(col)
+                            ? "board-table__cell-text--multiline"
+                            : "",
+                          isMatchScoreColumn(col)
+                            ? "board-table__cell-text--score"
+                            : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" ")
+
+                        return (
+                          <td key={col.id} className="board-table__td">
+                            {showInput ? (
+                              <input
+                                type="text"
+                                className="board-table__cell-input auth-input"
+                                value={row.cells[col.id] ?? ""}
+                                onChange={(e) =>
+                                  onCellChange(row.id, col.id, e.target.value)
+                                }
+                                onKeyDown={
+                                  isDraft
+                                    ? handleDraftCellKeyDown(row.id)
+                                    : handleEditCellKeyDown(row.id)
+                                }
+                                disabled={rowSaving || rowActionsLocked}
+                                aria-label={`${col.name}, row ${rowIndex + 1}`}
+                              />
+                            ) : (
+                              <span
+                                className={cellTextClass}
+                                dir={matchColumn ? "auto" : undefined}
+                                aria-label={`${col.name}, row ${rowIndex + 1}`}
+                              >
+                                {row.cells[col.id] ?? ""}
+                              </span>
+                            )}
+                          </td>
+                        )
+                      })}
                       {showAddColumn ? (
                         <td
                           className="board-table__td board-table__td--pad"
@@ -596,12 +656,31 @@ export default function BoardTableView({
                             <div className="board-table__row-actions">
                               <button
                                 type="button"
+                                className="board-table__match-btn"
+                                onClick={handleCheckMatchClick(row.id)}
+                                disabled={
+                                  rowActionsLocked ||
+                                  savingRowId != null ||
+                                  deletingRowId != null ||
+                                  matchingRowId != null
+                                }
+                                aria-busy={
+                                  matchingRowId === row.id ? "true" : undefined
+                                }
+                                aria-label={`Check resume match, row ${rowIndex + 1}`}
+                                title="Check resume match"
+                              >
+                                <BoardMatchIcon />
+                              </button>
+                              <button
+                                type="button"
                                 className="board-table__edit-btn"
                                 onClick={handleStartEditClick(row.id)}
                                 disabled={
                                   rowActionsLocked ||
                                   savingRowId != null ||
-                                  deletingRowId != null
+                                  deletingRowId != null ||
+                                  matchingRowId != null
                                 }
                                 aria-label={`Edit row ${rowIndex + 1}`}
                               >
@@ -614,7 +693,8 @@ export default function BoardTableView({
                                 disabled={
                                   rowActionsLocked ||
                                   savingRowId != null ||
-                                  deletingRowId != null
+                                  deletingRowId != null ||
+                                  matchingRowId != null
                                 }
                                 aria-busy={
                                   deletingRowId === row.id ? "true" : undefined
